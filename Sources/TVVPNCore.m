@@ -115,7 +115,7 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
     if (![transportType isEqualToString:@"tcp"]) {
         NSMutableDictionary *transport = [@{@"type":transportType} mutableCopy];
         NSString *path = params[@"path"];
-        if (path.length > 0 && !path.hasPrefix(@"%")) transport[@"path"] = path;
+        if (path.length > 0 && ![path hasPrefix:@"%"]) transport[@"path"] = path;
         else if (path.length > 0) transport[@"path"] = path.stringByRemovingPercentEncoding ?: @"/";
         NSString *obfsParam = params[@"obfsParam"];
         if (obfsParam.length > 0 && [transportType isEqualToString:@"ws"]) transport[@"headers"] = @{@"Host": obfsParam};

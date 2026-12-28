@@ -33,6 +33,8 @@ xcrun --sdk iphoneos clang \
   -dynamiclib \
   -fobjc-arc \
   -fblocks \
+  -fmodules \
+  -fcxx-modules \
   -fvisibility=hidden \
   -O2 \
   -Wall \
