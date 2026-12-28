@@ -187,7 +187,15 @@ static NSString *TVNameFromNodeLine(NSString *line) {
 }
 
 + (void)fetchSubscription:(NSString *)URLString completion:(void (^)(NSArray<NSString *> *, NSString *))completion {
-    NSURL *URL = [NSURL URLWithString:TVTrim(URLString ?: @"")];
+    NSString *rawInput = TVTrim(URLString ?: @"");
+    if ([rawInput hasPrefix:@"hysteria2://"] || [rawInput hasPrefix:@"hy2://"] || [rawInput hasPrefix:@"vmess://"]) {
+        NSArray<NSString *> *lines = [self parseSubscriptionText:rawInput];
+        if (lines.count > 0) [self setLineMap:[self parseSubscriptionMap:rawInput]];
+        NSString *message = lines.count > 0 ? nil : @"单节点链接解析遇阻";
+        dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(lines, message); });
+        return;
+    }
+    NSURL *URL = [NSURL URLWithString:rawInput];
     if (URL == nil || !([URL.scheme.lowercaseString isEqualToString:@"https"] || [URL.scheme.lowercaseString isEqualToString:@"http"])) {
         if (completion) completion(nil, @"请输入完整的 https 订阅地址");
         return;
