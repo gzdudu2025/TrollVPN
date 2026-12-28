@@ -58,6 +58,7 @@ xcrun --sdk iphoneos clang \
   -Wl,-undefined,dynamic_lookup \
   -install_name "@executable_path/Frameworks/TrollVPN.dylib" \
   -o "$OUT_DIR/TrollVPN.dylib" \
+  Sources/TVEnvironment.c \
   Sources/TVSubscription.m \
   Sources/TVVPNCore.m \
   Sources/TVOverlay.m \
