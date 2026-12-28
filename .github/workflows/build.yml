@@ -40,13 +40,11 @@ jobs:
       - name: Inspect artifact
         run: |
           ls -lh dist
-          shasum -a 256 dist/TrollVPN.dylib dist/TrollVPNHelper.ipa
+          shasum -a 256 dist/TrollVPN.dylib
 
-      - name: Upload dylib and helper IPA
+      - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
           name: TrollVPN-dylib
-          path: |
-            dist/TrollVPN.dylib
-            dist/TrollVPNHelper.ipa
+          path: dist/TrollVPN.dylib
           if-no-files-found: error

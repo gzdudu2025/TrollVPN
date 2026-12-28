@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (instancetype)shared;
 + (void)prepareRuntime;
+- (BOOL)startWithLineName:(NSString *)lineName error:(NSError **)error;
 - (void)connectLine:(NSString *)lineName completion:(void (^)(BOOL success, NSString * _Nullable message))completion;
 + (void)probeLineNamed:(NSString *)lineName completion:(void (^)(BOOL reachable))completion;
 - (void)stop;

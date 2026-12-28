@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build TrollVPN: UI/capture dylib (no Go runtime) + standalone TrollVPNHelper.app hosting Libbox.
+# Build single TrollVPN.dylib: UI + subscription + PerAppProxy + embedded libbox (sing-box).
+# TVEnvironment.o is compiled and linked FIRST so GOMAXPROCS/GODEBUG are set before Go's __rt0_arm64_ios_lib.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -22,28 +23,68 @@ if [ ! -d "$LIBBOX_FRAMEWORK" ]; then
 fi
 
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-mkdir -p "$OUT_DIR"
+OBJ="$OUT_DIR/obj"
+rm -rf "$OBJ"
+mkdir -p "$OBJ" "$OUT_DIR"
 echo "SDK:    $SDK"
 echo "Libbox: $LIBBOX_FRAMEWORK"
 
-# 1) Target-app dylib: UI + subscription + PerAppProxy only. No Go runtime in the host app.
+COMMON=(
+  -arch arm64
+  -miphoneos-version-min="$MIN_IOS"
+  -isysroot "$SDK"
+  -fblocks
+  -fmodules
+  -fcxx-modules
+  -fvisibility=hidden
+  -O2
+  -Wall
+  -Wextra
+  -Wno-unused-parameter
+  -Wno-unused-command-line-argument
+  -I Sources
+  -I PerAppProxy
+  -I "$LIBBOX_FRAMEWORK/Headers"
+  -F "$LIBBOX_DIR"
+)
+
+for src in Sources/TVSubscription.m Sources/TVVPNCore.m Sources/TVOverlay.m PerAppProxy/PPPLog.m PerAppProxy/PPPVersion.m PerAppProxy/PPPSettings.m PerAppProxy/PPPRuntimeConfig.m PerAppProxy/PPPProxyEngine.m PerAppProxy/PPPSocketHook.m PerAppProxy/PPPMediaServer.m PerAppProxy/PPPAVRelay.m PerAppProxy/PPPCrashGuard.m; do
+  name="$(basename "${src%.m}")"
+  xcrun --sdk iphoneos clang "${COMMON[@]}" -fobjc-arc -c "$src" -o "$OBJ/$name.o"
+done
+for src in Sources/TVEnvironment.c PerAppProxy/fishhook.c; do
+  name="$(basename "${src%.c}")"
+  xcrun --sdk iphoneos clang "${COMMON[@]}" -c "$src" -o "$OBJ/$name.o"
+done
+
+# Link order is deliberate: TVEnvironment.o first, libbox framework last.
+# This puts TVConfigureEmbeddedRuntime at __init_offsets[0], ahead of Go's runtime initializer.
+OBJECTS=(
+  "$OBJ/TVEnvironment.o"
+  "$OBJ/TVSubscription.o"
+  "$OBJ/TVVPNCore.o"
+  "$OBJ/TVOverlay.o"
+  "$OBJ/PPPLog.o"
+  "$OBJ/PPPVersion.o"
+  "$OBJ/PPPSettings.o"
+  "$OBJ/PPPRuntimeConfig.o"
+  "$OBJ/PPPProxyEngine.o"
+  "$OBJ/PPPSocketHook.o"
+  "$OBJ/PPPMediaServer.o"
+  "$OBJ/PPPAVRelay.o"
+  "$OBJ/PPPCrashGuard.o"
+  "$OBJ/fishhook.o"
+)
+
 xcrun --sdk iphoneos clang \
   -arch arm64 \
   -miphoneos-version-min="$MIN_IOS" \
   -isysroot "$SDK" \
   -dynamiclib \
-  -fobjc-arc \
-  -fblocks \
-  -fmodules \
-  -fcxx-modules \
-  -fvisibility=hidden \
   -O2 \
-  -Wall \
-  -Wextra \
-  -Wno-unused-parameter \
-  -Wno-unused-command-line-argument \
-  -I Sources \
-  -I PerAppProxy \
+  "${OBJECTS[@]}" \
+  -F "$LIBBOX_DIR" \
+  -framework Libbox \
   -framework Foundation \
   -framework UIKit \
   -framework CoreGraphics \
@@ -55,76 +96,12 @@ xcrun --sdk iphoneos clang \
   -lresolv \
   -Wl,-undefined,dynamic_lookup \
   -install_name "@executable_path/Frameworks/TrollVPN.dylib" \
-  -o "$OUT_DIR/TrollVPN.dylib" \
-  Sources/TVSubscription.m \
-  Sources/TVVPNCore.m \
-  Sources/TVOverlay.m \
-  PerAppProxy/PPPLog.m \
-  PerAppProxy/PPPVersion.m \
-  PerAppProxy/PPPSettings.m \
-  PerAppProxy/PPPRuntimeConfig.m \
-  PerAppProxy/PPPProxyEngine.m \
-  PerAppProxy/PPPSocketHook.m \
-  PerAppProxy/PPPMediaServer.m \
-  PerAppProxy/PPPAVRelay.m \
-  PerAppProxy/PPPCrashGuard.m \
-  PerAppProxy/fishhook.c
+  -o "$OUT_DIR/TrollVPN.dylib"
 
 ldid -S "$OUT_DIR/TrollVPN.dylib"
-
-# 2) Helper app: Libbox + local mixed inbound + loopback HTTP control + silent-audio keepalive.
-HELPER_APP_DIR="$OUT_DIR/TrollVPNHelper.app"
-rm -rf "$HELPER_APP_DIR"
-mkdir -p "$HELPER_APP_DIR"
-xcrun --sdk iphoneos clang \
-  -arch arm64 \
-  -miphoneos-version-min="$MIN_IOS" \
-  -isysroot "$SDK" \
-  -fobjc-arc \
-  -fblocks \
-  -fmodules \
-  -fcxx-modules \
-  -O2 \
-  -Wall \
-  -Wextra \
-  -Wno-unused-parameter \
-  -Wno-unused-command-line-argument \
-  -I Sources \
-  -I Helper \
-  -I "$LIBBOX_FRAMEWORK/Headers" \
-  -F "$LIBBOX_DIR" \
-  -framework Libbox \
-  -framework Foundation \
-  -framework UIKit \
-  -framework AVFoundation \
-  -framework CoreGraphics \
-  -framework Security \
-  -framework Network \
-  -framework CFNetwork \
-  -lresolv \
-  -Wl,-undefined,dynamic_lookup \
-  -o "$HELPER_APP_DIR/TrollVPNHelper" \
-  Sources/TVEnvironment.c \
-  Helper/main.m \
-  Helper/TVHelperHTTP.m \
-  Helper/TVHelperProxy.m
-
-cp Helper/Info.plist "$HELPER_APP_DIR/Info.plist"
-ldid -S"Helper/entitlements.plist" "$HELPER_APP_DIR/TrollVPNHelper"
-
-# 3) Package helper as an IPA for TrollStore installation.
-rm -rf "$OUT_DIR/ipa" "$OUT_DIR/TrollVPNHelper.ipa"
-mkdir -p "$OUT_DIR/ipa/Payload"
-cp -R "$HELPER_APP_DIR" "$OUT_DIR/ipa/Payload/"
-( cd "$OUT_DIR/ipa" && zip -qry "../TrollVPNHelper.ipa" "Payload" )
-rm -rf "$OUT_DIR/ipa"
-
-echo "--- built artifacts ---"
-ls -lh "$OUT_DIR/TrollVPN.dylib" "$OUT_DIR/TrollVPNHelper.ipa"
-file "$OUT_DIR/TrollVPN.dylib" "$HELPER_APP_DIR/TrollVPNHelper"
+echo "--- built artifact ---"
+ls -lh "$OUT_DIR/TrollVPN.dylib"
+file "$OUT_DIR/TrollVPN.dylib"
 lipo -info "$OUT_DIR/TrollVPN.dylib"
-echo "--- dylib deps ---"
 otool -L "$OUT_DIR/TrollVPN.dylib" | head -40
-echo "--- helper deps ---"
-otool -L "$HELPER_APP_DIR/TrollVPNHelper" | head -40
-shasum -a 256 "$OUT_DIR/TrollVPN.dylib" "$OUT_DIR/TrollVPNHelper.ipa"
+shasum -a 256 "$OUT_DIR/TrollVPN.dylib"
