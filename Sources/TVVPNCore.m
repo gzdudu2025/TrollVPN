@@ -319,7 +319,11 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
             return NO;
         }
         NSError *reloadError = nil;
-        BOOL loaded = [self.commandServer startOrReloadService:configString options:nil error:&reloadError];
+        LibboxOverrideOptions *overrides = [[LibboxOverrideOptions alloc] init];
+        overrides.autoRedirect = NO;
+        overrides.includePackage = [[TVEmptyStringIterator alloc] init];
+        overrides.excludePackage = [[TVEmptyStringIterator alloc] init];
+        BOOL loaded = [self.commandServer startOrReloadService:configString options:overrides error:&reloadError];
         NSLog(@"[TrollVPN] startOrReloadService=%d error=%@", loaded, reloadError);
         if (!loaded) {
             self.lastError = reloadError.localizedDescription ?: @"sing-box 配置加载遇阻";
