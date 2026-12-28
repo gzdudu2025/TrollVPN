@@ -40,9 +40,106 @@ static NSDictionary<NSString *, NSString *> *TVParseQuery(NSString *query) {
     return params;
 }
 
+static BOOL TVParseHostPort(NSString *hostPort, NSString **outHost, NSInteger *outPort) {
+    if (hostPort.length == 0) return NO;
+    NSString *host = nil;
+    NSInteger port = 0;
+    if ([hostPort hasPrefix:@"["]) {
+        NSRange close = [hostPort rangeOfString:@"]:"];
+        if (close.location == NSNotFound) return NO;
+        host = [hostPort substringWithRange:NSMakeRange(1, close.location - 1)];
+        port = [[hostPort substringFromIndex:close.location + 2] integerValue];
+    } else {
+        NSRange colon = [hostPort rangeOfString:@":" options:NSBackwardsSearch];
+        if (colon.location == NSNotFound) return NO;
+        host = [hostPort substringToIndex:colon.location];
+        port = [[hostPort substringFromIndex:colon.location + 1] integerValue];
+    }
+    host = host.stringByRemovingPercentEncoding ?: host;
+    if (host.length == 0 || port <= 0 || port > 65535) return NO;
+    if (outHost) *outHost = host;
+    if (outPort) *outPort = port;
+    return YES;
+}
+
+static NSDictionary *TVHysteria2OutboundFromURI(NSString *uri, NSError **error) {
+    NSString *body = nil;
+    if ([uri hasPrefix:@"hysteria2://"]) body = [uri substringFromIndex:@"hysteria2://".length];
+    else if ([uri hasPrefix:@"hy2://"]) body = [uri substringFromIndex:@"hy2://".length];
+    if (body == nil) return nil;
+
+    NSRange hashRange = [body rangeOfString:@"#"];
+    if (hashRange.location != NSNotFound) body = [body substringToIndex:hashRange.location];
+    NSString *query = nil;
+    NSRange queryRange = [body rangeOfString:@"?"];
+    if (queryRange.location != NSNotFound) {
+        query = [body substringFromIndex:queryRange.location + 1];
+        body = [body substringToIndex:queryRange.location];
+    }
+    NSRange atRange = [body rangeOfString:@"@" options:NSBackwardsSearch];
+    if (atRange.location == NSNotFound) {
+        if (error) *error = [NSError errorWithDomain:@"TrollVPN" code:2101 userInfo:@{NSLocalizedDescriptionKey: @"Hysteria2 线路缺少密码段"}];
+        return nil;
+    }
+    NSString *rawPassword = [body substringToIndex:atRange.location];
+    NSString *password = rawPassword.stringByRemovingPercentEncoding ?: rawPassword;
+    NSString *hostPort = [body substringFromIndex:atRange.location + 1];
+    NSString *host = nil;
+    NSInteger port = 0;
+    if (password.length == 0 || !TVParseHostPort(hostPort, &host, &port)) {
+        if (error) *error = [NSError errorWithDomain:@"TrollVPN" code:2102 userInfo:@{NSLocalizedDescriptionKey: @"Hysteria2 线路缺少完整的服务器、端口或密码"}];
+        return nil;
+    }
+
+    NSDictionary<NSString *, NSString *> *params = query.length > 0 ? TVParseQuery(query) : @{};
+    NSMutableDictionary<NSString *, NSString *> *low = [NSMutableDictionary dictionary];
+    for (NSString *key in params) low[key.lowercaseString] = params[key];
+    NSString *sni = low[@"sni"].length > 0 ? low[@"sni"] : low[@"peer"];
+    NSString *insecureRaw = (low[@"insecure"] ?: low[@"allowinsecure"] ?: low[@"allow_insecure"] ?: @"").lowercaseString;
+    BOOL insecure = [insecureRaw isEqualToString:@"1"] || [insecureRaw isEqualToString:@"true"] || [insecureRaw isEqualToString:@"yes"];
+
+    NSMutableDictionary *outbound = [@{
+        @"type": @"hysteria2",
+        @"tag": kTVProxyTag,
+        @"server": host,
+        @"server_port": @(port),
+        @"password": password,
+    } mutableCopy];
+    NSMutableDictionary *tls = [@{
+        @"enabled": @YES,
+        @"server_name": sni.length > 0 ? sni : host,
+        @"alpn": @[@"h3"],
+    } mutableCopy];
+    if (insecure) tls[@"insecure"] = @YES;
+    outbound[@"tls"] = tls;
+
+    NSString *obfs = low[@"obfs"];
+    if (obfs.length > 0 && ![[obfs lowercaseString] isEqualToString:@"none"]) {
+        NSString *obfsPassword = low[@"obfs-password"] ?: low[@"obfs_password"] ?: @"";
+        outbound[@"obfs"] = @{@"type": [obfs lowercaseString], @"password": obfsPassword};
+    }
+    NSInteger upMbps = [(low[@"upmbps"] ?: low[@"up"] ?: @"0") integerValue];
+    NSInteger downMbps = [(low[@"downmbps"] ?: low[@"down"] ?: @"0") integerValue];
+    if (upMbps > 0) outbound[@"up_mbps"] = @(upMbps);
+    if (downMbps > 0) outbound[@"down_mbps"] = @(downMbps);
+    NSString *mport = low[@"mport"];
+    if (mport.length > 0) {
+        NSMutableArray<NSString *> *ranges = [NSMutableArray array];
+        for (NSString *part in [mport componentsSeparatedByString:@","]) {
+            NSString *converted = [part stringByReplacingOccurrencesOfString:@"-" withString:@":"];
+            if (converted.length > 0) [ranges addObject:converted];
+        }
+        if (ranges.count > 0) outbound[@"server_ports"] = ranges;
+    }
+    return outbound;
+}
+
 static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
+    if ([uri hasPrefix:@"hysteria2://"] || [uri hasPrefix:@"hy2://"]) {
+        return TVHysteria2OutboundFromURI(uri, error);
+    }
     if (![uri hasPrefix:@"vmess://"]) {
-        if (error) *error = [NSError errorWithDomain:@"TrollVPN" code:2001 userInfo:@{NSLocalizedDescriptionKey: @"当前内核映射仅支持 VMess 线路"}];
+        if (error) *error = [NSError errorWithDomain:@"TrollVPN" code:2001 userInfo:@{NSLocalizedDescriptionKey: @"当前内核映射支持 VMess 与 Hysteria2 线路"}];
         return nil;
     }
     NSString *body = [uri substringFromIndex:@"vmess://".length];
@@ -454,6 +551,16 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
 }
 
 + (BOOL)hostPortForURI:(NSString *)uri host:(NSString **)outHost port:(NSInteger *)outPort {
+    if ([uri hasPrefix:@"hysteria2://"] || [uri hasPrefix:@"hy2://"]) {
+        NSString *body = [uri hasPrefix:@"hysteria2://"] ? [uri substringFromIndex:@"hysteria2://".length] : [uri substringFromIndex:@"hy2://".length];
+        NSRange hash = [body rangeOfString:@"#"];
+        if (hash.location != NSNotFound) body = [body substringToIndex:hash.location];
+        NSRange q = [body rangeOfString:@"?"];
+        if (q.location != NSNotFound) body = [body substringToIndex:q.location];
+        NSRange at = [body rangeOfString:@"@" options:NSBackwardsSearch];
+        if (at.location == NSNotFound) return NO;
+        return TVParseHostPort([body substringFromIndex:at.location + 1], outHost, outPort);
+    }
     if (![uri hasPrefix:@"vmess://"]) return NO;
     NSString *body = [uri substringFromIndex:8];
     NSRange q = [body rangeOfString:@"?"];
@@ -486,27 +593,34 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
 + (void)probeLineNamed:(NSString *)lineName completion:(void (^)(BOOL))completion {
     NSDictionary<NSString *, NSString *> *map = [TVSubscription lineMap];
     NSString *raw = map[lineName];
+    BOOL isHysteria2 = [raw hasPrefix:@"hysteria2://"] || [raw hasPrefix:@"hy2://"];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL reachable = NO;
         NSString *host = nil; NSInteger port = 0;
         if (raw.length > 0 && [self hostPortForURI:raw host:&host port:&port]) {
-            struct addrinfo hints = {0}; hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
+            struct addrinfo hints = {0}; hints.ai_family = AF_UNSPEC; hints.ai_socktype = isHysteria2 ? SOCK_DGRAM : SOCK_STREAM;
             struct addrinfo *res = NULL;
             if (getaddrinfo(host.UTF8String, [@(port) stringValue].UTF8String, &hints, &res) == 0 && res != NULL) {
-                int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-                if (fd >= 0) {
-                    int flags = fcntl(fd, F_GETFL, 0); fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-                    int rc = connect(fd, res->ai_addr, res->ai_addrlen);
-                    if (rc == 0) reachable = YES;
-                    else if (errno == EINPROGRESS) {
-                        fd_set wfds; FD_ZERO(&wfds); FD_SET(fd, &wfds);
-                        struct timeval tv = { .tv_sec = 3, .tv_usec = 0 };
-                        if (select(fd + 1, NULL, &wfds, NULL, &tv) > 0) {
-                            int soerr = 0; socklen_t len = sizeof(soerr);
-                            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == 0 && soerr == 0) reachable = YES;
+                if (isHysteria2) {
+                    // Hysteria2 is QUIC/UDP: a TCP connect probe would always show red.
+                    // Mark reachable on DNS resolution; the connect button performs the real proxy test.
+                    reachable = YES;
+                } else {
+                    int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+                    if (fd >= 0) {
+                        int flags = fcntl(fd, F_GETFL, 0); fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+                        int rc = connect(fd, res->ai_addr, res->ai_addrlen);
+                        if (rc == 0) reachable = YES;
+                        else if (errno == EINPROGRESS) {
+                            fd_set wfds; FD_ZERO(&wfds); FD_SET(fd, &wfds);
+                            struct timeval tv = { .tv_sec = 3, .tv_usec = 0 };
+                            if (select(fd + 1, NULL, &wfds, NULL, &tv) > 0) {
+                                int soerr = 0; socklen_t len = sizeof(soerr);
+                                if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == 0 && soerr == 0) reachable = YES;
+                            }
                         }
+                        close(fd);
                     }
-                    close(fd);
                 }
                 freeaddrinfo(res);
             }
