@@ -7,4 +7,5 @@ __attribute__((constructor(101)))
 static void TVConfigureEmbeddedRuntime(void) {
     setenv("GOMAXPROCS", "1", 1);
     setenv("GOMEMLIMIT", "256MiB", 1);
+    setenv("GODEBUG", "netdns=go", 1);
 }
