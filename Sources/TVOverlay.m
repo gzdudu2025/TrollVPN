@@ -497,6 +497,7 @@ static NSString *TVTrimString(NSString *string) {
 __attribute__((constructor))
 static void TVOverlayInit(void) {
     @autoreleasepool {
+        [TVVPNCore prepareRuntime];
         dispatch_async(dispatch_get_main_queue(), ^{
             [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
                                                               object:nil

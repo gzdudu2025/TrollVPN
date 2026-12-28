@@ -2,6 +2,7 @@
 
 static NSString *const kTVSubURLKey = @"TrollVPN.subscriptionURL";
 static NSString *const kTVLinesKey = @"TrollVPN.lines";
+static NSString *const kTVLineMapKey = @"TrollVPN.lineMap";
 static NSString *const kTVSelectedLineKey = @"TrollVPN.selectedLine";
 static NSString *const kTVOnboardedKey = @"TrollVPN.onboarded";
 
@@ -119,6 +120,17 @@ static NSString *TVNameFromNodeLine(NSString *line) {
     [defaults synchronize];
 }
 
++ (NSDictionary<NSString *, NSString *> *)lineMap {
+    NSDictionary *map = [[NSUserDefaults standardUserDefaults] dictionaryForKey:kTVLineMapKey];
+    return [map isKindOfClass:NSDictionary.class] ? map : @{};
+}
+
++ (void)setLineMap:(NSDictionary<NSString *, NSString *> *)lineMap {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults setObject:lineMap ?: @{} forKey:kTVLineMapKey];
+    [defaults synchronize];
+}
+
 + (NSString *)selectedLine {
     return [[NSUserDefaults standardUserDefaults] stringForKey:kTVSelectedLineKey];
 }
@@ -160,6 +172,20 @@ static NSString *TVNameFromNodeLine(NSString *line) {
     return names;
 }
 
++ (NSDictionary<NSString *, NSString *> *)parseSubscriptionMap:(NSString *)text {
+    NSMutableDictionary<NSString *, NSString *> *map = [NSMutableDictionary dictionary];
+    if (text.length == 0) return map;
+    [text enumerateLinesUsingBlock:^(NSString * _Nonnull rawLine, BOOL * _Nonnull stop) {
+        NSString *line = TVTrim(rawLine);
+        if (line.length == 0) return;
+        NSString *name = TVNameFromNodeLine(line);
+        if (name.length > 0 && !TVIsInformationalName(name) && map[name] == nil) {
+            map[name] = line;
+        }
+    }];
+    return map;
+}
+
 + (void)fetchSubscription:(NSString *)URLString completion:(void (^)(NSArray<NSString *> *, NSString *))completion {
     NSURL *URL = [NSURL URLWithString:TVTrim(URLString ?: @"")];
     if (URL == nil || !([URL.scheme.lowercaseString isEqualToString:@"https"] || [URL.scheme.lowercaseString isEqualToString:@"http"])) {
@@ -199,6 +225,9 @@ static NSString *TVNameFromNodeLine(NSString *line) {
                 if (decodedText == nil) decodedText = trimmed;
             }
             lines = [self parseSubscriptionText:decodedText ?: @""];
+            if (lines.count > 0) {
+                [self setLineMap:[self parseSubscriptionMap:decodedText ?: @""]];
+            }
             if (lines.count == 0) {
                 message = @"解析到 0 条线路，请检查订阅地址或节点格式";
             }

@@ -22,7 +22,15 @@ jobs:
           brew install ldid-procursus || brew install ldid
           command -v ldid
 
-      - name: Build Stage A dylib
+      - name: Fetch Libbox (sing-box)
+        run: |
+          mkdir -p Frameworks
+          curl -L --fail --retry 5 --retry-all-errors -o Frameworks/Libbox.xcframework.zip https://github.com/folexz/libbox-build/releases/download/v1.13.7/Libbox.xcframework.zip
+          unzip -q Frameworks/Libbox.xcframework.zip -d Frameworks
+          ls -ld Frameworks/Libbox.xcframework/ios-arm64/Libbox.framework
+          ls -lh Frameworks/Libbox.xcframework/ios-arm64/Libbox.framework/Headers | head -20
+
+      - name: Build Stage B dylib
         env:
           OUT_DIR: dist
         run: |
