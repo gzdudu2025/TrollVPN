@@ -1,0 +1,23 @@
+name: Probe Libbox
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Libbox xcframework
+        run: |
+          curl -L --fail --retry 5 --retry-all-errors -o /tmp/Libbox.xcframework.zip https://github.com/folexz/libbox-build/releases/download/v1.13.7/Libbox.xcframework.zip
+          ls -lh /tmp/Libbox.xcframework.zip
+          unzip -q /tmp/Libbox.xcframework.zip -d /tmp/libbox
+          find /tmp/libbox -maxdepth 4 -type d | head -40
+          find /tmp/libbox -name 'Libbox' -type f -exec file {} \; | head -10
+          mkdir -p out
+          find /tmp/libbox -path '*Libbox.framework/Headers/*' -type f -exec cp {} out/ \;
+          ls -lh out | head -30
+      - name: Upload headers
+        uses: actions/upload-artifact@v4
+        with:
+          name: libbox-headers
+          path: out
+          if-no-files-found: error
