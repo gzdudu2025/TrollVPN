@@ -34,6 +34,7 @@ xcrun --sdk iphoneos clang \
   -I Sources \
   -framework Foundation \
   -framework UIKit \
+  -framework CoreGraphics \
   -install_name "@executable_path/Frameworks/TrollVPN.dylib" \
   -o "$OUT_DIR/TrollVPN.dylib" \
   Sources/TVSubscription.m \
