@@ -33,6 +33,19 @@ void PPPSocketHookSetBypass(BOOL bypass) {
     ppp_bypass = bypass ? 1 : 0;
 }
 
+// Never proxy connections issued from this dylib's own image. Libbox's Go
+// runtime calls libc connect() for its outbound VMess socket; if the hook
+// redirects that call back into the local mixed inbound, the core recursively
+// proxies itself and leaks one blocked handshake thread per iteration.
+static BOOL ppp_caller_is_self_image(void *returnAddress) {
+    if (returnAddress == NULL) return NO;
+    Dl_info callerInfo;
+    Dl_info selfInfo;
+    if (dladdr(returnAddress, &callerInfo) == 0) return NO;
+    if (dladdr((void *)&ppp_caller_is_self_image, &selfInfo) == 0) return NO;
+    return callerInfo.dli_fbase != NULL && callerInfo.dli_fbase == selfInfo.dli_fbase;
+}
+
 #pragma mark - sockaddr helpers
 
 static int ppp_port(const struct sockaddr *addr) {
@@ -110,6 +123,9 @@ void PPPSocketHookInvalidateCache(void) {
 static int ppp_getaddrinfo(const char *hostname, const char *service,
                            const struct addrinfo *hints, struct addrinfo **res) {
     if (!ppp_orig_getaddrinfo) return EAI_FAIL;
+    if (ppp_caller_is_self_image(__builtin_return_address(0))) {
+        return ppp_orig_getaddrinfo(hostname, service, hints, res);
+    }
     int rc = ppp_orig_getaddrinfo(hostname, service, hints, res);
     if (rc != 0 || !res || !*res || ppp_bypass || !hostname ||
         ppp_is_numeric_host(hostname)) {
@@ -503,6 +519,9 @@ static void ppp_breaker_record(BOOL success) {
 
 static int ppp_connect(int fd, const struct sockaddr *addr, socklen_t length) {
     if (!ppp_orig_connect) { errno = EIO; return -1; }
+    if (ppp_caller_is_self_image(__builtin_return_address(0))) {
+        return ppp_orig_connect(fd, addr, length);
+    }
 
     PPPRuntimeConfig *cfg = [PPPRuntimeConfig current];
     // Only the master switch gates the cheap checks. TCP redirection is gated
