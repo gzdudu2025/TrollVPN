@@ -39,6 +39,10 @@ static NSString *TVTrimString(NSString *string) {
 @property (nonatomic, strong) UIScrollView *linesScroll;
 @property (nonatomic, strong) UIStackView *linesStack;
 @property (nonatomic, strong) NSLayoutConstraint *linesHeight;
+@property (nonatomic, strong) NSMutableArray<UIButton *> *lineButtons;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *lineStates;
+@property (nonatomic, assign) NSInteger connectionState; // 1 connecting, 2 success, 3 unavailable
+@property (nonatomic, copy) NSString *connectingLine;
 @end
 
 @implementation TVRootViewController
@@ -271,11 +275,15 @@ static NSString *TVTrimString(NSString *string) {
 
 - (void)rebuildLinesStackWithLines:(NSArray<NSString *> *)lines {
     [self clearLinesStack];
+    self.lineButtons = [NSMutableArray array];
+    if (self.lineStates == nil) self.lineStates = [NSMutableDictionary dictionary];
     NSString *selected = [TVSubscription selectedLine];
     for (NSUInteger index = 0; index < lines.count; index++) {
         NSString *line = lines[index];
         UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-        [button setTitle:line forState:UIControlStateNormal];
+        NSNumber *cached = self.lineStates[line];
+        NSString *dot = cached == nil ? @"⚪" : (cached.integerValue == 1 ? @"🟢" : @"🔴");
+        [button setTitle:[NSString stringWithFormat:@"%@ %@", dot, line] forState:UIControlStateNormal];
         [button setTitleColor:UIColor.labelColor forState:UIControlStateNormal];
         button.titleLabel.font = [self font:14 weight:UIFontWeightMedium];
         button.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
@@ -291,11 +299,37 @@ static NSString *TVTrimString(NSString *string) {
         }
         [button addTarget:self action:@selector(lineTapped:) forControlEvents:UIControlEventTouchUpInside];
         [self.linesStack addArrangedSubview:button];
+        [self.lineButtons addObject:button];
+    }
+}
+
+- (void)setLineState:(NSInteger)state forName:(NSString *)line {
+    if (line.length == 0) return;
+    self.lineStates[line] = @(state);
+    NSArray<NSString *> *lines = [TVSubscription lines];
+    for (NSUInteger i = 0; i < lines.count && i < self.lineButtons.count; i++) {
+        if (![lines[i] isEqualToString:line]) continue;
+        NSString *dot = state == 1 ? @"🟢" : @"🔴";
+        [self.lineButtons[i] setTitle:[NSString stringWithFormat:@"%@ %@", dot, line] forState:UIControlStateNormal];
+    }
+}
+
+- (void)probeLines:(NSArray<NSString *> *)lines {
+    for (NSString *line in lines) {
+        if (self.lineStates[line] != nil) continue;
+        __weak typeof(self) weakSelf = self;
+        [TVVPNCore probeLineNamed:line completion:^(BOOL reachable) {
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (strongSelf == nil) return;
+            [strongSelf setLineState:reachable ? 1 : -1 forName:line];
+        }];
     }
 }
 
 - (void)showOnboarding {
     self.mode = 1;
+    self.connectionState = 0;
+    self.titleLabel.textColor = UIColor.labelColor;
     [self.view.window makeKeyWindow];
     self.titleLabel.text = @"首次使用 · 导入魔戒配置";
     self.subtitleLabel.text = @"粘贴魔戒订阅地址，插件读取并解析全部线路，保存在当前 App 内。";
@@ -319,6 +353,8 @@ static NSString *TVTrimString(NSString *string) {
 - (void)showPicker {
     NSArray<NSString *> *lines = [TVSubscription lines];
     self.mode = 2;
+    self.connectionState = 0;
+    self.titleLabel.textColor = UIColor.labelColor;
     [self.view.window makeKeyWindow];
     self.titleLabel.text = @"选择线路";
     self.subtitleLabel.text = [NSString stringWithFormat:@"魔戒配置 · 共 %lu 条线路 · 点选一条开始使用", (unsigned long)lines.count];
@@ -337,6 +373,7 @@ static NSString *TVTrimString(NSString *string) {
     self.dock.hidden = YES;
     [self.view bringSubviewToFront:self.dimView];
     [self.view bringSubviewToFront:self.cardView];
+    [self probeLines:lines];
 }
 
 - (void)hidePanel {
@@ -390,19 +427,44 @@ static NSString *TVTrimString(NSString *string) {
     if (sender.tag < 0 || (NSUInteger)sender.tag >= lines.count) return;
     NSString *line = lines[(NSUInteger)sender.tag];
     [TVSubscription setSelectedLine:line];
-
-    NSError *error = nil;
-    BOOL started = [[TVVPNCore shared] startWithLineName:line error:&error];
-    if (started) {
-        [self hidePanel];
-        [self updateDockAppearance];
-    } else {
-        self.feedbackLabel.text = error.localizedDescription ?: @"内核启动遇阻";
-        [self updateDockAppearance];
-    }
+    self.connectingLine = line;
+    self.connectionState = 1;
+    self.titleLabel.textColor = UIColor.labelColor;
+    self.titleLabel.text = @"正在连接…";
+    self.subtitleLabel.text = [NSString stringWithFormat:@"线路：%@", line];
+    self.feedbackLabel.text = @"正在启动 sing-box 并验证出口…";
+    __weak typeof(self) weakSelf = self;
+    [[TVVPNCore shared] connectLine:line completion:^(BOOL success, NSString *message) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil || ![strongSelf.connectingLine isEqualToString:line]) return;
+        if (success) {
+            strongSelf.connectionState = 2;
+            strongSelf.titleLabel.textColor = UIColor.systemGreenColor;
+            strongSelf.titleLabel.text = @"连接成功";
+            strongSelf.subtitleLabel.text = [@"已连接：" stringByAppendingString:line];
+            strongSelf.feedbackLabel.text = @"现在可以正常使用当前 App";
+            [strongSelf.secondaryButton setTitle:@"隐藏面板" forState:UIControlStateNormal];
+        } else {
+            strongSelf.connectionState = 3;
+            strongSelf.titleLabel.textColor = UIColor.systemRedColor;
+            strongSelf.titleLabel.text = @"连接不可用";
+            strongSelf.subtitleLabel.text = message.length > 0 ? message : @"线路不可用";
+            strongSelf.feedbackLabel.text = @"可换一条线路，或点下方按钮重试";
+            [strongSelf.secondaryButton setTitle:@"重试" forState:UIControlStateNormal];
+        }
+        [strongSelf updateDockAppearance];
+    }];
 }
 
 - (void)secondaryTapped {
+    if (self.mode == 2 && self.connectionState == 3 && self.connectingLine.length > 0) {
+        NSArray<NSString *> *lines = [TVSubscription lines];
+        NSUInteger index = [lines indexOfObject:self.connectingLine];
+        if (index != NSNotFound && index < self.lineButtons.count) {
+            [self lineTapped:self.lineButtons[index]];
+            return;
+        }
+    }
     [self hidePanel];
 }
 
@@ -412,6 +474,7 @@ static NSString *TVTrimString(NSString *string) {
 
 - (void)offButtonTapped {
     [[TVVPNCore shared] stop];
+    if (self.mode == 2) [self showPicker];
     [self updateDockAppearance];
 }
 

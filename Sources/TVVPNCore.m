@@ -10,6 +10,12 @@
 #import "PPPSocketHook.h"
 
 #import <UIKit/UIKit.h>
+#import <sys/socket.h>
+#import <netdb.h>
+#import <fcntl.h>
+#import <sys/select.h>
+#import <errno.h>
+#import <unistd.h>
 
 static NSString *const kTVProxyTag = @"proxy";
 
@@ -180,6 +186,7 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
 @property (nonatomic, copy, readwrite, nullable) NSString *activeLine;
 @property (nonatomic, assign, readwrite, getter=isRunning) BOOL running;
 @property (nonatomic, copy, readwrite, nullable) NSString *lastError;
+@property (nonatomic, assign) int32_t localPort;
 @end
 
 @implementation TVVPNCore
@@ -230,6 +237,10 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
         options.logMaxLines = 200;
         options.debug = NO;
         NSError *error = nil;
+        int32_t commandPort = 0;
+        if (!LibboxAvailablePort(20807, &commandPort, &error)) commandPort = 20807;
+        options.commandServerListenPort = commandPort;
+        options.commandServerSecret = @"trollvpn-local";
         BOOL ok = LibboxSetup(options, &error);
         NSLog(@"[TrollVPN] LibboxSetup ok=%d version=%@ error=%@", ok, LibboxVersion(), error);
     });
@@ -329,6 +340,7 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
 
     self.activeLine = lineName;
     self.running = YES;
+    self.localPort = port;
     self.lastError = nil;
     NSLog(@"[TrollVPN] started line=%@ local-port=%d", lineName, port);
     return YES;
@@ -353,7 +365,107 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
     self.commandServer = nil;
     self.running = NO;
     self.activeLine = nil;
+    self.localPort = 0;
     NSLog(@"[TrollVPN] stopped");
+}
+
+- (void)connectLine:(NSString *)lineName completion:(void (^)(BOOL, NSString *))completion {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSError *error = nil;
+        BOOL started = [self startWithLineName:lineName error:&error];
+        if (!started) {
+            if (completion) completion(NO, error.localizedDescription ?: @"内核启动遇阻");
+            return;
+        }
+        int32_t port = self.localPort;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+            cfg.timeoutIntervalForRequest = 8.0;
+            cfg.timeoutIntervalForResource = 10.0;
+            cfg.connectionProxyDictionary = @{
+                @"HTTPEnable": @YES, @"HTTPProxy": @"127.0.0.1", @"HTTPPort": @(port),
+                @"HTTPSEnable": @YES, @"HTTPSProxy": @"127.0.0.1", @"HTTPSPort": @(port),
+            };
+            NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg];
+            NSURL *url = [NSURL URLWithString:@"http://www.gstatic.com/generate_204"];
+            [[session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *reqError) {
+                NSInteger code = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+                BOOL ok = reqError == nil && (code == 204 || code == 200);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (ok) {
+                        if (completion) completion(YES, @"连接成功");
+                    } else {
+                        [self stop];
+                        NSString *message = reqError.localizedDescription ?: [NSString stringWithFormat:@"线路不可用（HTTP %ld）", (long)code];
+                        self.lastError = message;
+                        if (completion) completion(NO, message);
+                    }
+                });
+            }] resume];
+        });
+    });
+}
+
++ (BOOL)hostPortForURI:(NSString *)uri host:(NSString **)outHost port:(NSInteger *)outPort {
+    if (![uri hasPrefix:@"vmess://"]) return NO;
+    NSString *body = [uri substringFromIndex:8];
+    NSRange q = [body rangeOfString:@"?"];
+    NSString *payload = q.location == NSNotFound ? body : [body substringToIndex:q.location];
+    NSString *plain = nil;
+    NSData *data = TVB64(payload);
+    if (data != nil) plain = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (plain.length == 0) return NO;
+    NSRange colon = [plain rangeOfString:@":"];
+    NSRange at = [plain rangeOfString:@"@" options:NSBackwardsSearch];
+    if (colon.location == NSNotFound || at.location == NSNotFound) return NO;
+    NSString *hostPort = [plain substringFromIndex:at.location + 1];
+    NSString *host = nil; NSInteger port = 0;
+    if ([hostPort hasPrefix:@"["]) {
+        NSRange close = [hostPort rangeOfString:@"]:"];
+        if (close.location == NSNotFound) return NO;
+        host = [hostPort substringWithRange:NSMakeRange(1, close.location - 1)];
+        port = [[hostPort substringFromIndex:close.location + 2] integerValue];
+    } else {
+        NSRange c = [hostPort rangeOfString:@":" options:NSBackwardsSearch];
+        if (c.location == NSNotFound) return NO;
+        host = [hostPort substringToIndex:c.location];
+        port = [[hostPort substringFromIndex:c.location + 1] integerValue];
+    }
+    if (host.length == 0 || port <= 0) return NO;
+    if (outHost) *outHost = host; if (outPort) *outPort = port;
+    return YES;
+}
+
++ (void)probeLineNamed:(NSString *)lineName completion:(void (^)(BOOL))completion {
+    NSDictionary<NSString *, NSString *> *map = [TVSubscription lineMap];
+    NSString *raw = map[lineName];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL reachable = NO;
+        NSString *host = nil; NSInteger port = 0;
+        if (raw.length > 0 && [self hostPortForURI:raw host:&host port:&port]) {
+            struct addrinfo hints = {0}; hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
+            struct addrinfo *res = NULL;
+            if (getaddrinfo(host.UTF8String, [@(port) stringValue].UTF8String, &hints, &res) == 0 && res != NULL) {
+                int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+                if (fd >= 0) {
+                    int flags = fcntl(fd, F_GETFL, 0); fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+                    int rc = connect(fd, res->ai_addr, res->ai_addrlen);
+                    if (rc == 0) reachable = YES;
+                    else if (errno == EINPROGRESS) {
+                        fd_set wfds; FD_ZERO(&wfds); FD_SET(fd, &wfds);
+                        struct timeval tv = { .tv_sec = 3, .tv_usec = 0 };
+                        if (select(fd + 1, NULL, &wfds, NULL, &tv) > 0) {
+                            int soerr = 0; socklen_t len = sizeof(soerr);
+                            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &len) == 0 && soerr == 0) reachable = YES;
+                        }
+                    }
+                    close(fd);
+                }
+                freeaddrinfo(res);
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(reachable); });
+    });
 }
 
 @end
