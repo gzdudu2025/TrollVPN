@@ -6,6 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, copy, readonly, nullable) NSString *activeLine;
 @property (nonatomic, assign, readonly, getter=isRunning) BOOL running;
+@property (nonatomic, assign, readonly, getter=isConnecting) BOOL connecting;
 @property (nonatomic, copy, readonly, nullable) NSString *lastError;
 
 + (instancetype)shared;

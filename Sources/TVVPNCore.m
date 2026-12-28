@@ -164,7 +164,10 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
 - (BOOL)autoDetectInterfaceControl:(int32_t)fd error:(NSError **)error { return NO; }
 - (void)clearDNSCache {}
 - (BOOL)closeDefaultInterfaceMonitor:(id<LibboxInterfaceUpdateListener>)listener error:(NSError **)error { return YES; }
-- (LibboxConnectionOwner *)findConnectionOwner:(int32_t)ipProtocol sourceAddress:(NSString *)sourceAddress sourcePort:(int32_t)sourcePort destinationAddress:(NSString *)destinationAddress destinationPort:(int32_t)destinationPort error:(NSError **)error { return nil; }
+- (LibboxConnectionOwner *)findConnectionOwner:(int32_t)ipProtocol sourceAddress:(NSString *)sourceAddress sourcePort:(int32_t)sourcePort destinationAddress:(NSString *)destinationAddress destinationPort:(int32_t)destinationPort error:(NSError **)error {
+    if (error) *error = [NSError errorWithDomain:@"TrollVPN" code:3005 userInfo:@{NSLocalizedDescriptionKey: @"连接归属查询在进程内代理模式中停用"}];
+    return nil;
+}
 - (id<LibboxNetworkInterfaceIterator>)getInterfaces:(NSError **)error { return [[TVEmptyInterfaceIterator alloc] init]; }
 - (BOOL)includeAllNetworks { return NO; }
 - (id<LibboxLocalDNSTransport>)localDNSTransport { return nil; }
@@ -202,6 +205,8 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
 @property (nonatomic, assign, readwrite, getter=isRunning) BOOL running;
 @property (nonatomic, copy, readwrite, nullable) NSString *lastError;
 @property (nonatomic, assign) int32_t localPort;
+@property (nonatomic, assign, readwrite, getter=isConnecting) BOOL connecting;
+@property (nonatomic, assign) NSUInteger operationGeneration;
 @end
 
 @implementation TVVPNCore
@@ -271,8 +276,14 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
         if (error) *error = [NSError errorWithDomain:@"TrollVPN" code:1002 userInfo:@{NSLocalizedDescriptionKey: msg}];
         return NO;
     }
-    NSDictionary *outbound = TVOutboundFromURI(rawURI, error);
-    if (outbound == nil) { self.lastError = [*error localizedDescription]; return NO; }
+    NSError *parseError = nil;
+    NSDictionary *outbound = TVOutboundFromURI(rawURI, &parseError);
+    if (outbound == nil) {
+        NSString *message = parseError.localizedDescription ?: @"VMess 线路字段解析遇阻";
+        self.lastError = message;
+        if (error) *error = parseError ?: [NSError errorWithDomain:@"TrollVPN" code:2000 userInfo:@{NSLocalizedDescriptionKey: message}];
+        return NO;
+    }
 
     [self.class setupLibboxOnce];
     int32_t port = 0;
@@ -315,6 +326,7 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
         if (!started) {
             self.lastError = startError.localizedDescription ?: @"Libbox 服务启动遇阻";
             if (error) *error = startError;
+            [self.commandServer close];
             self.commandServer = nil;
             return NO;
         }
@@ -334,6 +346,10 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
         }
     } @catch (NSException *exception) {
         self.lastError = exception.reason ?: exception.name;
+        if (self.commandServer != nil) {
+            [self.commandServer close];
+            self.commandServer = nil;
+        }
         if (error) *error = [NSError errorWithDomain:@"TrollVPN" code:3004 userInfo:@{NSLocalizedDescriptionKey:self.lastError}];
         return NO;
     }
@@ -385,19 +401,29 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
     self.running = NO;
     self.activeLine = nil;
     self.localPort = 0;
+    self.connecting = NO;
+    self.operationGeneration += 1;
     NSLog(@"[TrollVPN] stopped");
 }
 
 - (void)connectLine:(NSString *)lineName completion:(void (^)(BOOL, NSString *))completion {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.connecting) {
+            if (completion) completion(NO, @"正在连接中，请稍候");
+            return;
+        }
         NSError *error = nil;
         BOOL started = [self startWithLineName:lineName error:&error];
         if (!started) {
+            self.connecting = NO;
             if (completion) completion(NO, error.localizedDescription ?: @"内核启动遇阻");
             return;
         }
+        self.connecting = YES;
+        NSUInteger generation = ++self.operationGeneration;
         int32_t port = self.localPort;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (generation != self.operationGeneration) return;
             NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
             cfg.timeoutIntervalForRequest = 8.0;
             cfg.timeoutIntervalForResource = 10.0;
@@ -411,6 +437,8 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
                 NSInteger code = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
                 BOOL ok = reqError == nil && (code == 204 || code == 200);
                 dispatch_async(dispatch_get_main_queue(), ^{
+                    if (generation != self.operationGeneration) return;
+                    self.connecting = NO;
                     if (ok) {
                         if (completion) completion(YES, @"连接成功");
                     } else {

@@ -43,6 +43,7 @@ static NSString *TVTrimString(NSString *string) {
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *lineStates;
 @property (nonatomic, assign) NSInteger connectionState; // 1 connecting, 2 success, 3 unavailable
 @property (nonatomic, copy) NSString *connectingLine;
+@property (nonatomic, assign) NSUInteger connectGeneration;
 @end
 
 @implementation TVRootViewController
@@ -329,6 +330,9 @@ static NSString *TVTrimString(NSString *string) {
 - (void)showOnboarding {
     self.mode = 1;
     self.connectionState = 0;
+    self.connectGeneration += 1;
+    self.linesScroll.userInteractionEnabled = YES;
+    self.secondaryButton.enabled = YES;
     self.titleLabel.textColor = UIColor.labelColor;
     [self.view.window makeKeyWindow];
     self.titleLabel.text = @"首次使用 · 导入魔戒配置";
@@ -354,6 +358,9 @@ static NSString *TVTrimString(NSString *string) {
     NSArray<NSString *> *lines = [TVSubscription lines];
     self.mode = 2;
     self.connectionState = 0;
+    self.connectGeneration += 1;
+    self.linesScroll.userInteractionEnabled = YES;
+    self.secondaryButton.enabled = YES;
     self.titleLabel.textColor = UIColor.labelColor;
     [self.view.window makeKeyWindow];
     self.titleLabel.text = @"选择线路";
@@ -378,6 +385,9 @@ static NSString *TVTrimString(NSString *string) {
 
 - (void)hidePanel {
     self.mode = 0;
+    self.connectGeneration += 1;
+    self.linesScroll.userInteractionEnabled = YES;
+    self.secondaryButton.enabled = YES;
     self.cardView.hidden = YES;
     self.dimView.hidden = YES;
     self.dock.hidden = NO;
@@ -423,12 +433,20 @@ static NSString *TVTrimString(NSString *string) {
 }
 
 - (void)lineTapped:(UIButton *)sender {
+    if (self.connectionState == 1) return;
+    if ([TVVPNCore shared].isConnecting) {
+        self.feedbackLabel.text = @"上一轮连接仍在进行，请稍候";
+        return;
+    }
     NSArray<NSString *> *lines = [TVSubscription lines];
     if (sender.tag < 0 || (NSUInteger)sender.tag >= lines.count) return;
     NSString *line = lines[(NSUInteger)sender.tag];
     [TVSubscription setSelectedLine:line];
     self.connectingLine = line;
     self.connectionState = 1;
+    NSUInteger generation = ++self.connectGeneration;
+    self.linesScroll.userInteractionEnabled = NO;
+    self.secondaryButton.enabled = NO;
     self.titleLabel.textColor = UIColor.labelColor;
     self.titleLabel.text = @"正在连接…";
     self.subtitleLabel.text = [NSString stringWithFormat:@"线路：%@", line];
@@ -436,7 +454,9 @@ static NSString *TVTrimString(NSString *string) {
     __weak typeof(self) weakSelf = self;
     [[TVVPNCore shared] connectLine:line completion:^(BOOL success, NSString *message) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (strongSelf == nil || ![strongSelf.connectingLine isEqualToString:line]) return;
+        if (strongSelf == nil || generation != strongSelf.connectGeneration || ![strongSelf.connectingLine isEqualToString:line]) return;
+        strongSelf.linesScroll.userInteractionEnabled = YES;
+        strongSelf.secondaryButton.enabled = YES;
         if (success) {
             strongSelf.connectionState = 2;
             strongSelf.titleLabel.textColor = UIColor.systemGreenColor;
@@ -473,6 +493,9 @@ static NSString *TVTrimString(NSString *string) {
 }
 
 - (void)offButtonTapped {
+    self.connectGeneration += 1;
+    self.linesScroll.userInteractionEnabled = YES;
+    self.secondaryButton.enabled = YES;
     [[TVVPNCore shared] stop];
     if (self.mode == 2) [self showPicker];
     [self updateDockAppearance];
