@@ -96,7 +96,7 @@ static const int32_t kTVLocalProxyPort = 20808;
 
 - (void)checkHelperHealth:(void (^)(BOOL healthy))completion {
     NSURL *url = [NSURL URLWithString:[kTVHelperBase stringByAppendingString:@"/health"]];
-    [[self plainSessionWithTimeout:1.0] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    [[[self plainSessionWithTimeout:1.0] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger code = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         dispatch_async(dispatch_get_main_queue(), ^{ if (completion) completion(error == nil && code == 200); });
     }] resume];
@@ -191,7 +191,7 @@ static const int32_t kTVLocalProxyPort = 20808;
         request.HTTPBody = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
         [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     }
-    [[self plainSessionWithTimeout:15.0] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    [[[self plainSessionWithTimeout:15.0] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger code = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         BOOL ok = error == nil && code == 200;
         if (ok && data.length > 0) {
@@ -211,7 +211,7 @@ static const int32_t kTVLocalProxyPort = 20808;
         @"HTTPSEnable": @YES, @"HTTPSProxy": @"127.0.0.1", @"HTTPSPort": @(self.helperPort),
     };
     NSURL *url = [NSURL URLWithString:@"http://www.gstatic.com/generate_204"];
-    [[NSURLSession sessionWithConfiguration:cfg] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+    [[[NSURLSession sessionWithConfiguration:cfg] dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSInteger code = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
         BOOL ok = error == nil && (code == 204 || code == 200);
         dispatch_async(dispatch_get_main_queue(), ^{
