@@ -1,0 +1,42 @@
+name: Build TrollVPN dylib
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Install ldid
+        run: |
+          brew install ldid-procursus || brew install ldid
+          command -v ldid
+
+      - name: Build Stage A dylib
+        env:
+          OUT_DIR: dist
+        run: |
+          chmod +x build.sh
+          bash build.sh
+
+      - name: Inspect artifact
+        run: |
+          ls -lh dist
+          shasum -a 256 dist/TrollVPN.dylib
+
+      - name: Upload dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrollVPN-dylib
+          path: dist/TrollVPN.dylib
+          if-no-files-found: error
