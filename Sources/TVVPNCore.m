@@ -143,6 +143,21 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
 
 #pragma mark - Libbox platform bridge
 
+@interface TVEmptyInterfaceIterator : NSObject <LibboxNetworkInterfaceIterator>
+@end
+@implementation TVEmptyInterfaceIterator
+- (BOOL)hasNext { return NO; }
+- (LibboxNetworkInterface *)next { return nil; }
+@end
+
+@interface TVEmptyStringIterator : NSObject <LibboxStringIterator>
+@end
+@implementation TVEmptyStringIterator
+- (BOOL)hasNext { return NO; }
+- (int32_t)len { return 0; }
+- (NSString *)next { return @""; }
+@end
+
 @interface TVPlatformBridge : NSObject <LibboxPlatformInterface>
 @end
 @implementation TVPlatformBridge
@@ -150,7 +165,7 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
 - (void)clearDNSCache {}
 - (BOOL)closeDefaultInterfaceMonitor:(id<LibboxInterfaceUpdateListener>)listener error:(NSError **)error { return YES; }
 - (LibboxConnectionOwner *)findConnectionOwner:(int32_t)ipProtocol sourceAddress:(NSString *)sourceAddress sourcePort:(int32_t)sourcePort destinationAddress:(NSString *)destinationAddress destinationPort:(int32_t)destinationPort error:(NSError **)error { return nil; }
-- (id<LibboxNetworkInterfaceIterator>)getInterfaces:(NSError **)error { return nil; }
+- (id<LibboxNetworkInterfaceIterator>)getInterfaces:(NSError **)error { return [[TVEmptyInterfaceIterator alloc] init]; }
 - (BOOL)includeAllNetworks { return NO; }
 - (id<LibboxLocalDNSTransport>)localDNSTransport { return nil; }
 - (BOOL)openTun:(id<LibboxTunOptions>)options ret0_:(int32_t *)ret0_ error:(NSError **)error {
@@ -160,7 +175,7 @@ static NSDictionary *TVOutboundFromURI(NSString *uri, NSError **error) {
 - (LibboxWIFIState *)readWIFIState { return nil; }
 - (BOOL)sendNotification:(LibboxNotification *)notification error:(NSError **)error { return NO; }
 - (BOOL)startDefaultInterfaceMonitor:(id<LibboxInterfaceUpdateListener>)listener error:(NSError **)error { return YES; }
-- (id<LibboxStringIterator>)systemCertificates { return nil; }
+- (id<LibboxStringIterator>)systemCertificates { return [[TVEmptyStringIterator alloc] init]; }
 - (BOOL)underNetworkExtension { return NO; }
 - (BOOL)usePlatformAutoDetectInterfaceControl { return NO; }
 - (BOOL)useProcFS { return NO; }
